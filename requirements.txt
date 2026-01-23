@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-dotenv
+tree-sitter
+tree-sitter-python
+transformers
+torch
+zhipuai
+huggingface-hub
+numpy
