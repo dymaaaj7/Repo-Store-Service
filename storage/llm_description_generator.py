@@ -40,12 +40,15 @@ class LLMDescriptionGenerator:
                 self.enabled = False
                 self.client = None
 
-    def generate_description(self, entity: Dict[str, Any]) -> str:
+    def generate_description(
+        self, entity: Dict[str, Any], file_summary: str = None
+    ) -> str:
         """
         Generate a natural language description for a code entity
 
         Args:
             entity: Entity dictionary with metadata
+            file_summary: Optional summary of the entire file for context
 
         Returns:
             Natural language description of what the code does
@@ -54,8 +57,8 @@ class LLMDescriptionGenerator:
             # Fallback to docstring or basic description
             return self._fallback_description(entity)
 
-        # Build prompt
-        prompt = self._build_prompt(entity)
+        # Build prompt with file summary if provided
+        prompt = self._build_prompt(entity, file_summary)
 
         try:
             print(
@@ -69,16 +72,25 @@ class LLMDescriptionGenerator:
                 messages=[
                     {
                         "role": "system",
-                        "content": "You are an expert code analyst. Generate concise, information-dense descriptions optimized for semantic search embeddings. Requirements: 1) Exactly 2-3 sentences maximum, 2) Include: what it does + how it works + key technical details, 3) Be specific and use technical terms (LLM will read this), 4) Maximize semantic value for search matching, 5) Include keywords that would help someone find this code. Format: [What it does and why]. [How it works - key implementation logic]. [Important technical details or patterns].",
+                        "content": "You are a helpful code assistant. Generate simple, natural language descriptions that explain what the code does in plain English. Focus on WHAT it does, not technical details. Write as if explaining to another developer.",
                     },
                     {"role": "user", "content": prompt},
                 ],
-                max_tokens=300,
-                temperature=0.3,
+                max_tokens=500,  # Increased from 300
+                temperature=0.7,  # Increased for more natural, human-like language
             )
 
-            # Extract description
-            description = response.choices[0].message.content.strip()
+            # Extract from content or reasoning_content
+            msg = response.choices[0].message
+            description = (
+                msg.content.strip()
+                if msg.content
+                else (
+                    msg.reasoning_content.strip()
+                    if hasattr(msg, "reasoning_content") and msg.reasoning_content
+                    else ""
+                )
+            )
 
             # Fallback if response is too short
             if len(description) < 20:
@@ -92,12 +104,73 @@ class LLMDescriptionGenerator:
             print(f"[FAILED - {e}]", flush=True)
             return self._fallback_description(entity)
 
-    def generate_batch_descriptions(self, entities: list[Dict[str, Any]]) -> list[str]:
+    def generate_file_summary(self, file_path: str, file_content: str) -> str:
+        """
+        Generate a summary of what the entire file does
+
+        Args:
+            file_path: Path to the file
+            file_content: Full file content
+
+        Returns:
+            Summary of the file's purpose and structure
+        """
+        if not self.enabled:
+            return ""
+
+        try:
+            prompt = f"""File: {file_path}
+
+```python
+{file_content[:3000]}
+```
+
+Analyze this file and provide a 2-3 sentence summary:
+1. What is the main purpose of this file?
+2. What are the key components (classes, functions)?
+3. How do these components work together?"""
+
+            print(f"  [LLM] Analyzing file context...", end=" ", flush=True)
+            response = self.client.chat.completions.create(
+                model="glm-4.7",
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "You are an expert code analyst. Generate concise, information-dense file summaries.",
+                    },
+                    {"role": "user", "content": prompt},
+                ],
+                max_tokens=500,  # Increased from 200
+                temperature=0.3,
+            )
+
+            # Extract from content or reasoning_content (GLM-4.7 uses reasoning for complex tasks)
+            msg = response.choices[0].message
+            summary = (
+                msg.content.strip()
+                if msg.content
+                else (
+                    msg.reasoning_content.strip()
+                    if hasattr(msg, "reasoning_content") and msg.reasoning_content
+                    else ""
+                )
+            )
+            print(f"[OK - {len(summary)} chars]", flush=True)
+            return summary
+
+        except Exception as e:
+            print(f"[FAILED - {e}]", flush=True)
+            return ""
+
+    def generate_batch_descriptions(
+        self, entities: list[Dict[str, Any]], file_summary: str = None
+    ) -> list[str]:
         """
         Generate descriptions for multiple entities (batch processing)
 
         Args:
             entities: List of entity dictionaries
+            file_summary: Optional file summary for context
 
         Returns:
             List of descriptions
@@ -107,15 +180,21 @@ class LLMDescriptionGenerator:
 
         descriptions = []
         for entity in entities:
-            desc = self.generate_description(entity)
+            desc = self.generate_description(entity, file_summary)
             descriptions.append(desc)
 
         return descriptions
 
-    def _build_prompt(self, entity: Dict[str, Any]) -> str:
+    def _build_prompt(self, entity: Dict[str, Any], file_summary: str = None) -> str:
         """Build a prompt for the LLM based on entity metadata"""
 
         parts = []
+
+        # Add file summary if provided (Phase 1 result)
+        if file_summary:
+            parts.append("FILE SUMMARY (Context):")
+            parts.append(file_summary)
+            parts.append("\n" + "=" * 80 + "\n")
 
         # Entity type and name
         entity_type = entity["entity_type"]
@@ -158,11 +237,11 @@ class LLMDescriptionGenerator:
             parts.append(f"Uses/depends on: {', '.join(dependencies[:5])}")
 
         parts.append(
-            "\n\nGenerate a 2-3 sentence description optimized for semantic search:"
-            "\n- Sentence 1: What does this code do and why (purpose/functionality)?"
-            "\n- Sentence 2: How does it work (key implementation logic/algorithm)?"
-            "\n- Sentence 3: Important technical details, patterns, or considerations."
-            "\nBe concise, technical, and include keywords for search matching."
+            "\n\nGenerate a simple, natural language description in 2-3 sentences:"
+            "\n- Explain what this code does in plain, simple English"
+            "\n- Write as if you're explaining to another developer"
+            "\n- Focus on the purpose and main behavior, not technical implementation"
+            "\n- Use everyday language, avoid jargon when possible"
         )
 
         return "\n".join(parts)

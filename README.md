@@ -1,15 +1,30 @@
 # Repo Store Service
 
-Modular service for indexing and searching code repositories using semantic embeddings. Designed for AI agents that need to understand, modify, and generate code.
+A service for vectorizing and searching Python code using semantic embeddings. Designed for coding agents to efficiently find relevant code sections, and for **testing and comparing different storage and search strategies**.
 
-## Features
+## What It Does
 
-- **Modular Storage Strategies**: Choose between raw code storage or metadata-only storage
-- **Semantic Search**: Find relevant code using cosine similarity on embeddings
-- **RAG-Ready**: Optimized for Retrieval-Augmented Generation scenarios
-- **Flexible Indexing**: Parse Python files with tree-sitter, extract functions/classes
-- **Local Embeddings**: Uses jinaai/jina-embeddings-v2-base-code locally
-- **Benchmark Tests**: Compare performance of different storage strategies
+1. **Code Vectorization**: Converts Python files into vector embeddings using different strategies
+2. **Semantic Search**: Finds relevant code using vector similarity for coding agents
+3. **Strategy Testing**: Compare different storage and search approaches to find the most effective
+
+## Use Case
+
+This service helps coding agents work more efficiently by providing fast semantic code search. Additionally, it serves as a **testing framework** to evaluate and compare different vectorization and storage strategies.
+
+### Example Scenario
+
+When a coding agent needs to modify code, it can:
+- **Old way**: Search through entire project and code simultaneously (slow, inefficient)
+- **New way**: Query vectorized code database to find relevant sections (fast, accurate)
+
+### Testing Framework
+
+The project is designed to experiment with:
+- Different **storage strategies** (raw code, metadata-only, compressed, chunked, hybrid)
+- Different **search approaches** (cosine similarity, alternative similarity metrics)
+- Different **embedding strategies** (direct code embedding, summarization + text embedding)
+- Performance and accuracy comparisons between approaches
 
 ## Setup
 
@@ -25,273 +40,217 @@ pip install -r requirements.txt
 
 ```bash
 cp .env.example .env
-# Edit .env with your settings
+# Edit .env if needed
 ```
 
-Required variables in `.env`:
+Environment variables in `.env`:
 - `DB_PATH=repo_store.db` - SQLite database path (default: repo_store.db)
-- `ZHIPU_API_KEY=your-key-here` - Your ZhipuAI API key
-- `REPO_PATH=/absolute/path/to/repo` - Path to repository to index
-
-### 3. Run Server
-
-```bash
-source venv/bin/activate
-uvicorn main:app --reload
-```
-
-Server runs on `http://localhost:8000`
-
-## Architecture
-
-### Storage Strategies
-
-The service supports two storage strategies with different trade-offs:
-
-#### 1. Raw Code Storage (`raw_code`)
-- Stores complete code snippets
-- Full context available for AI agents
-- Larger database size
-- Slower search performance
-- Best when: You need complete code for agents
-
-#### 2. Metadata Storage (`metadata`)
-- Stores structured metadata only (no raw code)
-- Compact database size
-- Faster search performance
-- Less memory usage
-- Best when: You need fast retrieval for RAG context
-
-### Project Structure
-
-```
-├── main.py                      # FastAPI app with API endpoints
-├── agent_service.py             # AI agent for code modification tasks
-├── code_tool.py                 # Semantic search interface
-├── indexer.py                   # Parser + embeddings
-├── storage/
-│   ├── __init__.py             # Storage exports
-│   ├── base.py                 # Abstract base class for storage
-│   ├── raw_code_storage.py     # Raw code storage implementation
-│   ├── metadata_storage.py     # Metadata-only storage implementation
-│   ├── metadata_extractor.py   # Extract metadata from code entities
-│   └── factory.py             # Storage factory for strategy selection
-├── tests/
-│   ├── test_raw_code.py        # Unit tests for raw code storage
-│   ├── test_metadata.py        # Unit tests for metadata storage
-│   └── benchmark_test.py      # Performance benchmark tests
-├── .env                         # Configuration
-├── requirements.txt            # Dependencies
-└── repo_store.db              # SQLite database (created automatically)
-```
+- `ZHIPUAI_API_KEY=your-key-here` - API key for LLM description generation (optional)
 
 ## Usage
 
-### Indexing with Different Storage Strategies
+### Vectorize a Repository
 
-#### Using Raw Code Storage (default)
+```bash
+# Vectorize repository with raw code storage (default)
+python index_repos.py --path /path/to/repo --strategy raw_code --db fastapi.db
+
+# Vectorize with metadata storage (smaller database, faster search)
+python index_repos.py --path /path/to/repo --strategy metadata --db fastapi.db
+
+# Force re-vectorization (delete existing)
+python index_repos.py --path /path/to/repo --strategy raw_code --db fastapi.db --force
+```
+
+**Note**: Use separate databases for different repositories (e.g., `fastapi.db`, `flaskapi.db`, `myproject.db`)
+
+**Storage Strategies:**
+
+- **raw_code**: Stores complete code + embeddings in database - larger database, full code available
+- **metadata**: Stores only metadata + embeddings - smaller database (~60% smaller), faster search
+
+### Search Code
 
 ```python
-from indexer import RepoIndexer
 from code_tool import CodeTool
 
-# Index with raw code storage
-indexer = RepoIndexer(repo_path="/path/to/repo", strategy="raw_code")
-indexer.index_repo()
+# Create tool
+code_tool = CodeTool(storage_strategy="raw_code", db_path="fastapi.db")
 
-# Search
-code_tool = CodeTool(storage_strategy="raw_code")
+# Search using natural language
 results = code_tool.search("calculate sum of two numbers")
+
+# Display results
 for result in results:
-    print(f"{result['name']} (similarity: {result['similarity']:.2f})")
+    print(f"Name: {result['name']}")
+    print(f"File: {result['file_path']}")
+    print(f"Similarity: {result['similarity']:.2f}")
     print(f"Code:\n{result['code_snippet']}")
 ```
 
-#### Using Metadata Storage
+### Programmatic Usage
 
 ```python
-from indexer import RepoIndexer
+from indexer import CodeIndexer
+
+# Vectorize repository
+indexer = CodeIndexer("fastapi.db")
+count = indexer.index_repo("/path/to/repo", strategy="raw_code")
+print(f"Vectorized {count} entities")
+indexer.close()
+```
+
+## Architecture
+
+```
+├── index_repos.py              # CLI tool for vectorization
+├── code_tool.py                # Semantic search interface
+├── indexer.py                  # Core logic (parser + embeddings)
+├── storage/
+│   ├── base.py                 # Abstract base class
+│   ├── raw_code_storage.py     # Raw code storage
+│   ├── metadata_storage.py     # Metadata-only storage
+│   ├── metadata_extractor.py   # Metadata extraction
+│   └── factory.py              # Factory for strategy selection
+├── tests/
+│   ├── test_raw_code.py        # Unit tests
+│   ├── test_metadata.py        # Unit tests
+│   └── benchmark_test.py      # Performance benchmarks
+├── .env                         # Configuration
+└── requirements.txt            # Dependencies
+```
+
+## Example Workflow
+
+### 1. Prepare Repository
+
+```bash
+# Clone or copy repository to test-repo folder
+cd test-repo/repositories
+git clone https://github.com/some/repo
+```
+
+### 2. Vectorize
+
+```bash
+# Vectorize repository
+python index_repos.py --path ./test-repo/repositories/repo --strategy metadata --db flaskapi.db --force
+```
+
+### 3. Search
+
+```python
+# search_example.py
 from code_tool import CodeTool
 
-# Index with metadata storage
-indexer = RepoIndexer(repo_path="/path/to/repo", strategy="metadata")
-indexer.index_repo()
+tool = CodeTool(storage_strategy="metadata", db_path="flaskapi.db")
+results = tool.search("database connection setup")
 
-# Search
-code_tool = CodeTool(storage_strategy="metadata")
-results = code_tool.search("calculate sum of two numbers")
-for result in results:
-    print(f"{result['name']} (similarity: {result['similarity']:.2f})")
-    print(f"Description:\n{result['description']}")
+for r in results:
+    print(f"\n{r['name']} in {r['file_path']}")
+    print(f"Similarity: {r['similarity']:.2f}")
 ```
 
-### API Usage
-
-#### Index Repository
+### 4. Compare Strategies
 
 ```bash
-curl -X POST http://localhost:8000/index \
-  -H "Content-Type: application/json" \
-  -d '{"repo_path": "/absolute/path/to/repo", "strategy": "raw_code"}'
-```
+# Vectorize same repository with different strategies
+python index_repos.py --path ./test-repo/repositories/repo --strategy raw_code --db repo_raw.db --force
+python index_repos.py --path ./test-repo/repositories/repo --strategy metadata --db repo_metadata.db --force
 
-Available strategies: `raw_code`, `metadata`
-
-Response:
-```json
-{
-  "indexed_entities": 42,
-  "strategy": "raw_code"
-}
-```
-
-#### Search Code
-
-```bash
-curl -X POST http://localhost:8000/search \
-  -H "Content-Type: application/json" \
-  -d '{"query": "calculate sum of two numbers", "strategy": "metadata"}'
-```
-
-Response:
-```json
-{
-  "results": [
-    {
-      "name": "add_numbers",
-      "similarity": 0.92,
-      "file_path": "math.py",
-      "description": "function: add_numbers\nLocation: math.py (lines 1-10)\nParameters: a, b\nReturns: int\nDescription: Adds two numbers together"
-    }
-  ]
-}
-```
-
-#### Run Agent Task
-
-```bash
-curl -X POST http://localhost:8000/agent/run \
-  -H "Content-Type: application/json" \
-  -d '{"task": "Add error handling to parse_file function", "dry_run": true}'
-```
-
-Response:
-```json
-{
-  "dry_run": true,
-  "plan": {
-    "target_entity": "parse_file",
-    "file_hint": "indexer.py",
-    "description": "Add try-except for file errors"
-  },
-  "entity": {
-    "file_path": "indexer.py",
-    "name": "parse_file",
-    "entity_type": "function"
-  },
-  "old_snippet": "...",
-  "new_snippet": "..."
-}
-```
-
-Set `"dry_run": false` to actually apply changes.
-
-## Testing
-
-### Run Unit Tests
-
-```bash
-# Test raw code storage
-pytest tests/test_raw_code.py -v
-
-# Test metadata storage
-pytest tests/test_metadata.py -v
-
-# Run all tests
-pytest tests/ -v
-```
-
-### Run Benchmark Tests
-
-```bash
-# Install pytest-benchmark if not already installed
-pip install pytest-benchmark
-
-# Run benchmarks
+# Run benchmarks to compare
 pytest tests/benchmark_test.py -v
 ```
 
-Benchmark tests will output:
-- Storage size comparison between strategies
-- Memory usage comparison
-- Performance metrics for indexing, searching, and retrieval
+## How It Works
 
-Example output:
-```
-================================================================================
-STORAGE SIZE COMPARISON
-================================================================================
-RawCodeStorage:
-  - Entities: 100
-  - Size: 2.45 MB
-  - Size per entity: 25678.45 bytes
+1. **Parsing**: Uses tree-sitter to parse Python files
+2. **Extraction**: Extracts functions, classes, and methods
+3. **Vectorization**: Generates embeddings using jinaai/jina-embeddings-v2-base-code
+4. **Storage**: Saves vectors and data to SQLite database
+5. **Search**: Uses cosine similarity to find relevant code
 
-MetadataStorage:
-  - Entities: 100
-  - Size: 0.89 MB
-  - Size per entity: 9234.12 bytes
+### Current Embedding Strategy
 
-Difference:
-  - Absolute: 1.56 MB
-  - Percentage: 63.67% smaller
-================================================================================
-```
+Currently uses **jinaai/jina-embeddings-v2-base-code** for code vectorization.
 
-## Storage Strategy Comparison
+**Future Plans**:
+- Explore alternative strategies: summarize code chunks/files and use text embedding tools
+- Compare different embedding approaches for accuracy
+- Test different summarization techniques
 
-| Metric | Raw Code Storage | Metadata Storage |
-|--------|----------------|------------------|
-| Database Size | Large | Small (~60% smaller) |
-| Search Speed | Slower | Faster |
-| Memory Usage | Higher | Lower |
-| Context Available | Complete code | Structured metadata only |
-| Best For | Full code access | Fast RAG retrieval |
+## Design Decisions
 
-## RAG Use Case
+### One Database Per Repository
 
-This service is designed for RAG scenarios where AI agents need to find relevant code context:
+Each repository gets its own database file (e.g., `fastapi.db`, `flaskapi.db`):
+- Clear separation of projects
+- Easier to manage and backup
+- Better performance for large repositories
+- Easier to compare strategies for the same repo
 
-1. **Index** your repository with appropriate storage strategy
-2. **Search** for relevant code using natural language queries
-3. **Provide context** to AI agent for code generation/modification
-4. **Update** code and re-index as needed
+### Accuracy Over Speed
 
-Example workflow:
-```python
-# 1. Index repository
-indexer = RepoIndexer(repo_path="/my/project", strategy="metadata")
-indexer.index_repo()
+The project prioritizes **accuracy of results** over search speed:
+- Better semantic understanding
+- More relevant code for agents
+- Reduced false positives
 
-# 2. Search for relevant context
-code_tool = CodeTool(storage_strategy="metadata")
-results = code_tool.search("database connection handling")
+### Scalability
 
-# 3. Provide context to agent
-context = "\n\n".join([r["description"] for r in results])
-agent_prompt = f"Context:\n{context}\n\nTask: Add timeout handling to database connection"
+Designed to handle repositories of all sizes:
+- Small: Hundreds of lines of code
+- Large: Hundreds of files with millions of lines of code
 
-# 4. Agent generates code
-# 5. Apply changes and re-index
+### Experimental Framework
+
+The project is designed to test and compare:
+- **Storage strategies**: raw_code, metadata, compressed, chunked, hybrid
+- **Search approaches**: different similarity metrics, ranking methods
+- **Embedding strategies**: direct code embedding, summarization + text embedding
+- **Performance metrics**: storage size, search speed, accuracy, memory usage
+
+## Testing
+
+```bash
+# Run all tests
+pytest tests/ -v
+
+# Run benchmarks to compare strategies
+pytest tests/benchmark_test.py -v
 ```
 
 ## Roadmap
 
-- [ ] Accuracy evaluation tests (Precision@k, Recall@k, MRR)
+### Storage Strategies
+- [ ] Compressed storage (smaller footprint)
+- [ ] Chunked storage (split code into smaller pieces)
+- [ ] Hybrid storage (combine approaches)
+
+### Search Approaches
+- [ ] Alternative similarity metrics (e.g., MMR, re-ranking)
+- [ ] Multi-stage search (coarse-to-fine)
+- [ ] Hybrid search (semantic + keyword)
+
+### Embedding Strategies
+- [ ] Summarization + text embedding approach
+- [ ] Different chunking strategies
+- [ ] Context-aware embeddings
+
+### Evaluation
+- [ ] Accuracy evaluation (Precision@k, Recall@k, MRR)
 - [ ] Manual evaluation tool for search results
-- [ ] Git diff watcher for automatic re-indexing
-- [ ] Additional storage strategies (compressed, chunked, hybrid)
-- [ ] Support for more programming languages
-- [ ] Distributed search for large repositories
+- [ ] A/B testing framework
+
+### Automation
+- [ ] Automatic re-vectorization on code changes (future feature)
+- [ ] Git watcher for auto-updates (future feature)
+- [ ] CI/CD integration for testing
+
+### Other
+- [ ] Support for multiple programming languages
+- [ ] Distributed search for large repositories (future)
+- [ ] Performance optimization
 
 ## License
 

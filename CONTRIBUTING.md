@@ -62,8 +62,7 @@ cp .env.example .env
 
 Required environment variables:
 - `DB_PATH=repo_store.db` - SQLite database path
-- `ZHIPUAI_API_KEY=your-key-here` - Your ZhipuAI API key (optional, for LLM features)
-- `REPO_PATH=/absolute/path/to/test/repo` - Path to repository for testing
+- `ZHIPUAI_API_KEY=your-key-here` - Your ZhipuAI API key (optional, for LLM description generation)
 
 5. **Verify Installation**
 
@@ -195,11 +194,9 @@ python test_one_file.py
 
 ```
 repo-store-service/
-├── main.py                      # FastAPI application entry point
-├── agent_service.py             # AI agent for code modifications
+├── index_repos.py              # CLI tool for vectorizing repositories
 ├── code_tool.py                 # Semantic search interface
-├── index_repos.py              # CLI for indexing repositories
-├── indexer.py                  # Core indexing logic
+├── indexer.py                  # Core vectorization logic
 ├── storage/                    # Storage implementations
 │   ├── __init__.py            # Public API exports
 │   ├── base.py                # Abstract base class
@@ -401,14 +398,11 @@ For new features, provide:
 ### Useful Scripts
 
 ```bash
-# Index a repository
-python index_repos.py --path /path/to/repo --strategy metadata --force
-
-# Run the API server
-uvicorn main:app --reload --port 8000
+# Vectorize a repository
+python index_repos.py --path /path/to/repo --strategy metadata --db test.db --force
 
 # Test search functionality
-python -c "from code_tool import CodeTool; ct = CodeTool(); print(ct.search('database connection'))"
+python -c "from code_tool import CodeTool; ct = CodeTool('test.db'); print(ct.search('database connection'))"
 
 # Check database contents
 python check_database.py

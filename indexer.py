@@ -150,6 +150,22 @@ class RepoIndexer:
             with open(file_path, "rb") as f:
                 source_code = f.read()
 
+            # Phase 1: Generate file summary (if LLM is enabled)
+            file_content_str = source_code.decode("utf-8")
+            file_summary = None
+            if self.llm_generator.enabled:
+                print()
+                file_summary = self.llm_generator.generate_file_summary(
+                    rel_path, file_content_str
+                )
+                if file_summary:
+                    print("\n" + "=" * 80)
+                    print("📝 FILE SUMMARY (Context for LLM)")
+                    print("=" * 80)
+                    print(f"📄 File: {rel_path}")
+                    print(f"📖 Summary: {file_summary}")
+                    print("=" * 80 + "\n")
+
             tree = self.parser.parse(source_code)
             entities = []
 
@@ -179,8 +195,10 @@ class RepoIndexer:
                     # Use MetadataExtractor to extract rich metadata
                     metadata = self.metadata_extractor.extract(basic_entity)
 
-                    # Generate LLM description
-                    llm_description = self.llm_generator.generate_description(metadata)
+                    # Phase 2: Generate LLM description with file context
+                    llm_description = self.llm_generator.generate_description(
+                        metadata, file_summary=file_summary
+                    )
 
                     # Generate embedding from LLM description
                     descriptions = [llm_description]
