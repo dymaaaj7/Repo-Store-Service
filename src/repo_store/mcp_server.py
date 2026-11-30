@@ -22,23 +22,10 @@ Results include an id; call `get_code` with it to read the full source.
 """
 
 
-def _location(entity: StoredEntity) -> str:
-    return f"{entity.file_path}:{entity.start_line}-{entity.end_line}"
-
-
-def _preview(code: str) -> str:
-    lines = code.splitlines()
-    if len(lines) <= PREVIEW_LINES:
-        return code
-    hidden = len(lines) - PREVIEW_LINES
-    shown = "\n".join(lines[:PREVIEW_LINES])
-    return f"{shown}\n# ... {hidden} more lines, use get_code to see all"
-
-
 def _summary(entity: StoredEntity) -> str:
     return (
         f"[id={entity.id}] {entity.kind.value} {entity.qualified_name} "
-        f"({_location(entity)})"
+        f"({entity.file_path}:{entity.start_line}-{entity.end_line})"
     )
 
 
@@ -91,8 +78,14 @@ def create_mcp_server(
         blocks = []
         for rank, result in enumerate(results, start=1):
             e = result.entity
+            preview = e.code
+            lines = e.code.splitlines()
+            if len(lines) > PREVIEW_LINES:
+                hidden = len(lines) - PREVIEW_LINES
+                preview = "\n".join(lines[:PREVIEW_LINES])
+                preview += f"\n# ... {hidden} more lines, use get_code to see all"
             header = f"{rank}. {_summary(e)} score={result.score:.3f}"
-            blocks.append(f"{header}\n```python\n{_preview(e.code)}\n```")
+            blocks.append(f"{header}\n```python\n{preview}\n```")
         return "\n\n".join(blocks)
 
     @server.tool(annotations=read_only)

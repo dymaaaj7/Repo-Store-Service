@@ -31,12 +31,6 @@ class Embedder(Protocol):
         ...
 
 
-def _normalize(vectors: Vectors) -> Vectors:
-    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-    norms[norms == 0] = 1.0
-    return (vectors / norms).astype(np.float32)
-
-
 class TransformerEmbedder:
     """Embedder backed by a Hugging Face transformer model.
 
@@ -129,17 +123,6 @@ class TransformerEmbedder:
         return _normalize(np.concatenate(batches))
 
 
-_TOKEN_RE = re.compile(r"[A-Za-z]+|\d+")
-_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")
-
-
-def _tokens(text: str) -> list[str]:
-    tokens: list[str] = []
-    for word in _TOKEN_RE.findall(text):
-        tokens.extend(part.lower() for part in _CAMEL_RE.findall(word))
-    return tokens
-
-
 class HashingEmbedder:
     """Bag-of-words embedder using the hashing trick.
 
@@ -161,7 +144,23 @@ class HashingEmbedder:
         """Embed ``texts`` as normalized hashed token counts."""
         vectors = np.zeros((len(texts), self._dimension), dtype=np.float32)
         for row, text in enumerate(texts):
-            for token in _tokens(text):
+            # Split into words, then split camelCase words into parts.
+            tokens = [
+                part.lower()
+                for word in _TOKEN_RE.findall(text)
+                for part in _CAMEL_RE.findall(word)
+            ]
+            for token in tokens:
                 digest = hashlib.blake2b(token.encode(), digest_size=8).digest()
                 vectors[row, int.from_bytes(digest) % self._dimension] += 1.0
         return _normalize(vectors)
+
+
+def _normalize(vectors: Vectors) -> Vectors:
+    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+    norms[norms == 0] = 1.0
+    return (vectors / norms).astype(np.float32)
+
+
+_TOKEN_RE = re.compile(r"[A-Za-z]+|\d+")
+_CAMEL_RE = re.compile(r"[A-Z]+(?=[A-Z][a-z])|[A-Z]?[a-z]+|[A-Z]+|\d+")

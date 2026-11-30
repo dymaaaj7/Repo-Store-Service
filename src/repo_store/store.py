@@ -268,27 +268,7 @@ class SQLiteStore:
             path_prefix: Only return entities in files starting with this
                 prefix, e.g. ``"src/auth/"``.
         """
-        cache = self._vectors()
-        if limit <= 0 or len(cache.ids) == 0:
-            return []
-        scores = cache.matrix @ np.asarray(query, dtype=np.float32)
-        mask = np.ones(len(scores), dtype=bool)
-        if kind is not None:
-            mask &= cache.kinds == kind.value
-        if path_prefix:
-            mask &= np.char.startswith(cache.paths, path_prefix)
-        candidates = np.flatnonzero(mask)
-        if len(candidates) == 0:
-            return []
-        if len(candidates) > limit:
-            top = np.argpartition(-scores[candidates], limit - 1)[:limit]
-            candidates = candidates[top]
-        order = candidates[np.argsort(-scores[candidates], kind="stable")]
-        entities = self.get_many([int(cache.ids[i]) for i in order])
-        score_by_id = {int(cache.ids[i]): float(scores[i]) for i in order}
-        return [(e, score_by_id[e.id]) for e in entities]
-
-    def _vectors(self) -> _VectorCache:
+        # Load all embeddings into memory once; writes reset the cache.
         with self._lock:
             if self._cache is None:
                 rows = self._conn.execute(
@@ -309,7 +289,25 @@ class SQLiteStore:
                     ),
                     matrix=matrix,
                 )
-            return self._cache
+            cache = self._cache
+        if limit <= 0 or len(cache.ids) == 0:
+            return []
+        scores = cache.matrix @ np.asarray(query, dtype=np.float32)
+        mask = np.ones(len(scores), dtype=bool)
+        if kind is not None:
+            mask &= cache.kinds == kind.value
+        if path_prefix:
+            mask &= np.char.startswith(cache.paths, path_prefix)
+        candidates = np.flatnonzero(mask)
+        if len(candidates) == 0:
+            return []
+        if len(candidates) > limit:
+            top = np.argpartition(-scores[candidates], limit - 1)[:limit]
+            candidates = candidates[top]
+        order = candidates[np.argsort(-scores[candidates], kind="stable")]
+        entities = self.get_many([int(cache.ids[i]) for i in order])
+        score_by_id = {int(cache.ids[i]): float(scores[i]) for i in order}
+        return [(e, score_by_id[e.id]) for e in entities]
 
 
 def _row_to_entity(row: sqlite3.Row) -> StoredEntity:

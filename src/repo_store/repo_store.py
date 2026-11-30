@@ -99,10 +99,21 @@ class RepoStore:
         if not root.is_dir():
             raise NotADirectoryError(f"Not a directory: {root}")
 
-        if self._needs_reset(root) or force:
+        # Vectors from another repository or another model can't be mixed
+        # with new ones, so start from an empty index.
+        old_root = self._store.get_meta("repo_root")
+        old_model = self._store.get_meta("embedding_model")
+        model = self._embedder.model_name
+        if force:
+            self._store.clear()
+        elif old_root is not None and old_root != str(root):
+            logger.info("Repository changed (%s -> %s), rebuilding", old_root, root)
+            self._store.clear()
+        elif old_model is not None and old_model != model:
+            logger.info("Model changed (%s -> %s), rebuilding", old_model, model)
             self._store.clear()
         self._store.set_meta("repo_root", str(root))
-        self._store.set_meta("embedding_model", self._embedder.model_name)
+        self._store.set_meta("embedding_model", model)
 
         stats = IndexStats()
         known = self._store.file_hashes()
@@ -139,22 +150,6 @@ class RepoStore:
         stats.total_entities = self._store.count()
         logger.info("Indexed %s: %s", root, stats)
         return stats
-
-    def _needs_reset(self, root: Path) -> bool:
-        """Whether existing data is unusable for indexing ``root``."""
-        old_root = self._store.get_meta("repo_root")
-        old_model = self._store.get_meta("embedding_model")
-        if old_root is not None and old_root != str(root):
-            logger.info("Repository changed (%s -> %s), rebuilding", old_root, root)
-            return True
-        if old_model is not None and old_model != self._embedder.model_name:
-            logger.info(
-                "Embedding model changed (%s -> %s), rebuilding",
-                old_model,
-                self._embedder.model_name,
-            )
-            return True
-        return False
 
     def search(
         self,
