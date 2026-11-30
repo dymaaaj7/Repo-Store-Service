@@ -1,298 +1,173 @@
-# Repo Store Service
+# Repo Store
 
-Modular service for indexing and searching code repositories using semantic embeddings. Designed for AI agents that need to understand, modify, and generate code.
+Index a code repository and search it by meaning, so an AI agent can ask
+*"where are passwords hashed?"* instead of grepping for names it doesn't
+know yet.
 
-## Features
+- **Parses** Python with tree-sitter into functions, methods and classes
+- **Embeds** each one with a code embedding model (`jina-embeddings-v2-base-code`)
+- **Stores** everything in a single SQLite file and searches by cosine similarity
+- **Serves** it as a FastAPI HTTP API and as an MCP server for agents like Claude Code
 
-- **Modular Storage Strategies**: Choose between raw code storage or metadata-only storage
-- **Semantic Search**: Find relevant code using cosine similarity on embeddings
-- **RAG-Ready**: Optimized for Retrieval-Augmented Generation scenarios
-- **Flexible Indexing**: Parse Python files with tree-sitter, extract functions/classes
-- **Local Embeddings**: Uses jinaai/jina-embeddings-v2-base-code locally
-- **Benchmark Tests**: Compare performance of different storage strategies
+```
+                   ┌──────────────┐   ┌────────────┐   ┌──────────────────┐
+ repo/**/*.py ───▶ │ tree-sitter  │──▶│  embedder  │──▶│ SQLite (entities │
+  (changed files)  │   parser     │   │ (Jina v2)  │   │  + vectors)      │
+                   └──────────────┘   └────────────┘   └────────┬─────────┘
+                                                                │
+ "where are passwords hashed?" ──▶ embed query ──▶ matrix · q ──┴──▶ top-k
+```
 
-## Setup
-
-### 1. Install Dependencies
+## Quick start
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+python3 -m venv venv && source venv/bin/activate
+pip install torch --index-url https://download.pytorch.org/whl/cpu  # optional: smaller CPU-only torch
+pip install -e ".[dev]"
+
+repo-store index path/to/repo            # first run downloads the model (~300 MB)
+repo-store search "where are session cookies signed"
 ```
 
-### 2. Configure Environment
+Real output on Flask's codebase:
+
+```
+0.543  src/flask/sessions.py:298  class SecureCookieSessionInterface
+0.534  tests/test_basic.py:519  function test_session_vary_cookie.get
+0.533  src/flask/sessions.py:336  method SecureCookieSessionInterface.open_session
+0.529  src/flask/sessions.py:350  method SecureCookieSessionInterface.save_session
+```
+
+### HTTP API
 
 ```bash
-cp .env.example .env
-# Edit .env with your settings
+repo-store serve --repo path/to/repo     # http://127.0.0.1:8000/docs
 ```
 
-Required variables in `.env`:
-- `DB_PATH=repo_store.db` - SQLite database path (default: repo_store.db)
-- `ZHIPU_API_KEY=your-key-here` - Your ZhipuAI API key
-- `REPO_PATH=/absolute/path/to/repo` - Path to repository to index
+| Endpoint | |
+|---|---|
+| `POST /index` | `{"repo_path"?: str, "force"?: bool}`. Re-indexes changed files |
+| `POST /search` | `{"query": str, "limit"?: 1-50, "kind"?: "function"\|"method"\|"class", "path_prefix"?: str}` |
+| `GET /entities/{id}` | One entity with its full source |
+| `GET /entities?name=` | Look up by name, e.g. `save` or `Repository.save` |
+| `GET /health` | Status and index size |
 
-### 3. Run Server
+### MCP server (for AI agents)
 
 ```bash
-source venv/bin/activate
-uvicorn main:app --reload
+claude mcp add repo-store -- /abs/path/to/venv/bin/repo-store mcp \
+    --repo /abs/path/to/repo --db /abs/path/to/repo_store.db
 ```
 
-Server runs on `http://localhost:8000`
+The agent gets four tools: `search_code` (by meaning), `find_symbol` (by
+name), `get_code` (full source of a result) and `index_repository` (refresh
+after edits). Results show a 30-line preview, so a search doesn't fill the
+agent's context window; `get_code` fetches the rest only when needed.
 
-## Architecture
+## How it works, and why
 
-### Storage Strategies
+**Chunking by syntax, not by line count.** A common RAG approach splits
+files into fixed-size text windows, which cut functions in half. Here each
+chunk is one function, method or class, taken from the tree-sitter syntax
+tree. So a search result is always a complete, meaningful unit, with exact
+line numbers, its signature, docstring and decorators. Nested definitions
+get qualified names (`Cart.apply_discount.clamp`). Tree-sitter is also
+error-tolerant, so a file with a syntax error still yields its valid
+functions.
 
-The service supports two storage strategies with different trade-offs:
+**What gets embedded.** `kind + qualified name`, file path, signature,
+docstring, then the code. The descriptive parts go first because the model
+truncates long inputs (at 1,024 tokens), and for a 500-line class the start
+is what describes it best.
 
-#### 1. Raw Code Storage (`raw_code`)
-- Stores complete code snippets
-- Full context available for AI agents
-- Larger database size
-- Slower search performance
-- Best when: You need complete code for agents
+**Embedding model.** `jina-embeddings-v2-base-code` is trained on pairs of
+natural language and code, so "securely store user credentials" lands near a
+`pbkdf2_hmac` call even though they share no words. Embeddings use
+**attention-masked mean pooling**: only real tokens are averaged. A naive
+`.mean(dim=1)` also averages the padding tokens, so the same text would get
+a different vector depending on what else was in its batch. A test checks
+for exactly that. Vectors are **L2-normalized** when stored, so cosine
+similarity reduces to a dot product.
 
-#### 2. Metadata Storage (`metadata`)
-- Stores structured metadata only (no raw code)
-- Compact database size
-- Faster search performance
-- Less memory usage
-- Best when: You need fast retrieval for RAG context
+**Search.** Brute-force: all vectors stay in memory as one `(n, 768)` float32
+matrix, and a query is a single matrix-vector product followed by
+`argpartition` for the top-k. That is exact (no approximation error) and
+needs no extra infrastructure. Measured on a laptop CPU: 0.5 ms per query
+for Flask (1.6k entities) and 13 ms for 50k entities, which take
+50k × 768 × 4 bytes ≈ 150 MB of memory. Past a few hundred
+thousand entities I would switch to an approximate nearest-neighbour index
+(HNSW via FAISS or `sqlite-vec`), which trades a little recall for
+sub-linear search time.
 
-### Project Structure
+**Incremental indexing.** Each file's SHA-256 is stored. Re-indexing only
+parses and embeds files whose content changed, and removes deleted ones.
+Each file is replaced in a single transaction, so an interrupted run never
+leaves half a file indexed. Because the model name is stored too, switching
+models rebuilds the index instead of mixing vectors from different
+embedding spaces, which can't be compared with each other.
 
-```
-├── main.py                      # FastAPI app with API endpoints
-├── agent_service.py             # AI agent for code modification tasks
-├── code_tool.py                 # Semantic search interface
-├── indexer.py                   # Parser + embeddings
-├── storage/
-│   ├── __init__.py             # Storage exports
-│   ├── base.py                 # Abstract base class for storage
-│   ├── raw_code_storage.py     # Raw code storage implementation
-│   ├── metadata_storage.py     # Metadata-only storage implementation
-│   ├── metadata_extractor.py   # Extract metadata from code entities
-│   └── factory.py             # Storage factory for strategy selection
-├── tests/
-│   ├── test_raw_code.py        # Unit tests for raw code storage
-│   ├── test_metadata.py        # Unit tests for metadata storage
-│   └── benchmark_test.py      # Performance benchmark tests
-├── .env                         # Configuration
-├── requirements.txt            # Dependencies
-└── repo_store.db              # SQLite database (created automatically)
-```
+## Evaluation
 
-## Usage
+`evals/run_eval.py` indexes [Flask 3.1.0](https://github.com/pallets/flask)
+(83 files, 1,577 entities, including Flask's own tests as distractors) and
+runs 35 hand-written queries. Each query is phrased the way a developer
+would ask, mostly *without* the function's actual name, with the correct
+answers labelled by hand.
 
-### Indexing with Different Storage Strategies
+| Model | Recall@1 | Recall@5 | Recall@10 | MRR@10 |
+|---|---|---|---|---|
+| Keyword baseline (hashed bag of words) | 0.20 | 0.43 | 0.51 | 0.30 |
+| `jina-embeddings-v2-base-code` | **0.43** | **0.66** | **0.80** | **0.54** |
 
-#### Using Raw Code Storage (default)
+*Recall@k*: share of queries with a correct answer in the top k.
+*MRR*: average of 1/rank of the first correct answer.
 
-```python
-from indexer import RepoIndexer
-from code_tool import CodeTool
+The keyword baseline only matches shared words (split on `snake_case` and
+`camelCase`). The gap between the two rows is what semantic search adds: it
+more than doubles top-1 accuracy, and finds a correct answer in the top 10
+for 80% of queries versus 51%.
 
-# Index with raw code storage
-indexer = RepoIndexer(repo_path="/path/to/repo", strategy="raw_code")
-indexer.index_repo()
-
-# Search
-code_tool = CodeTool(storage_strategy="raw_code")
-results = code_tool.search("calculate sum of two numbers")
-for result in results:
-    print(f"{result['name']} (similarity: {result['similarity']:.2f})")
-    print(f"Code:\n{result['code_snippet']}")
-```
-
-#### Using Metadata Storage
-
-```python
-from indexer import RepoIndexer
-from code_tool import CodeTool
-
-# Index with metadata storage
-indexer = RepoIndexer(repo_path="/path/to/repo", strategy="metadata")
-indexer.index_repo()
-
-# Search
-code_tool = CodeTool(storage_strategy="metadata")
-results = code_tool.search("calculate sum of two numbers")
-for result in results:
-    print(f"{result['name']} (similarity: {result['similarity']:.2f})")
-    print(f"Description:\n{result['description']}")
-```
-
-### API Usage
-
-#### Index Repository
+**Where it fails.** Most misses happen because Flask's *tests* outrank the
+real implementation. For "handle an exception raised during a request and
+return an error page", the top 4 hits are error handlers defined inside
+`tests/test_user_error_handler.py`. They really are semantically close, just
+not what the user meant. Fixes, from cheapest to most involved: filter with
+`path_prefix="src/"` (already supported), down-weight test files, or re-rank
+with a cross-encoder.
 
 ```bash
-curl -X POST http://localhost:8000/index \
-  -H "Content-Type: application/json" \
-  -d '{"repo_path": "/absolute/path/to/repo", "strategy": "raw_code"}'
+python evals/run_eval.py --verbose      # clones Flask, prints per-query ranks
 ```
 
-Available strategies: `raw_code`, `metadata`
+## Project layout
 
-Response:
-```json
-{
-  "indexed_entities": 42,
-  "strategy": "raw_code"
-}
 ```
-
-#### Search Code
+src/repo_store/
+  parser.py      tree-sitter → CodeEntity (functions, methods, classes)
+  embedder.py    TransformerEmbedder (Jina) and HashingEmbedder (baseline/tests)
+  store.py       SQLite storage + in-memory vector search
+  repo_store.py  RepoStore: incremental indexing and search
+  api.py         FastAPI app
+  mcp_server.py  MCP tools
+  cli.py         `repo-store index | search | serve | mcp`
+tests/           pytest; uses the hashing embedder, so no model download
+evals/           retrieval evaluation on Flask
+```
 
 ```bash
-curl -X POST http://localhost:8000/search \
-  -H "Content-Type: application/json" \
-  -d '{"query": "calculate sum of two numbers", "strategy": "metadata"}'
+pytest -m "not model"   # fast tests (~1 s)
+pytest -m model         # also exercise the real model
 ```
 
-Response:
-```json
-{
-  "results": [
-    {
-      "name": "add_numbers",
-      "similarity": 0.92,
-      "file_path": "math.py",
-      "description": "function: add_numbers\nLocation: math.py (lines 1-10)\nParameters: a, b\nReturns: int\nDescription: Adds two numbers together"
-    }
-  ]
-}
-```
+## Limitations / next steps
 
-#### Run Agent Task
-
-```bash
-curl -X POST http://localhost:8000/agent/run \
-  -H "Content-Type: application/json" \
-  -d '{"task": "Add error handling to parse_file function", "dry_run": true}'
-```
-
-Response:
-```json
-{
-  "dry_run": true,
-  "plan": {
-    "target_entity": "parse_file",
-    "file_hint": "indexer.py",
-    "description": "Add try-except for file errors"
-  },
-  "entity": {
-    "file_path": "indexer.py",
-    "name": "parse_file",
-    "entity_type": "function"
-  },
-  "old_snippet": "...",
-  "new_snippet": "..."
-}
-```
-
-Set `"dry_run": false` to actually apply changes.
-
-## Testing
-
-### Run Unit Tests
-
-```bash
-# Test raw code storage
-pytest tests/test_raw_code.py -v
-
-# Test metadata storage
-pytest tests/test_metadata.py -v
-
-# Run all tests
-pytest tests/ -v
-```
-
-### Run Benchmark Tests
-
-```bash
-# Install pytest-benchmark if not already installed
-pip install pytest-benchmark
-
-# Run benchmarks
-pytest tests/benchmark_test.py -v
-```
-
-Benchmark tests will output:
-- Storage size comparison between strategies
-- Memory usage comparison
-- Performance metrics for indexing, searching, and retrieval
-
-Example output:
-```
-================================================================================
-STORAGE SIZE COMPARISON
-================================================================================
-RawCodeStorage:
-  - Entities: 100
-  - Size: 2.45 MB
-  - Size per entity: 25678.45 bytes
-
-MetadataStorage:
-  - Entities: 100
-  - Size: 0.89 MB
-  - Size per entity: 9234.12 bytes
-
-Difference:
-  - Absolute: 1.56 MB
-  - Percentage: 63.67% smaller
-================================================================================
-```
-
-## Storage Strategy Comparison
-
-| Metric | Raw Code Storage | Metadata Storage |
-|--------|----------------|------------------|
-| Database Size | Large | Small (~60% smaller) |
-| Search Speed | Slower | Faster |
-| Memory Usage | Higher | Lower |
-| Context Available | Complete code | Structured metadata only |
-| Best For | Full code access | Fast RAG retrieval |
-
-## RAG Use Case
-
-This service is designed for RAG scenarios where AI agents need to find relevant code context:
-
-1. **Index** your repository with appropriate storage strategy
-2. **Search** for relevant code using natural language queries
-3. **Provide context** to AI agent for code generation/modification
-4. **Update** code and re-index as needed
-
-Example workflow:
-```python
-# 1. Index repository
-indexer = RepoIndexer(repo_path="/my/project", strategy="metadata")
-indexer.index_repo()
-
-# 2. Search for relevant context
-code_tool = CodeTool(storage_strategy="metadata")
-results = code_tool.search("database connection handling")
-
-# 3. Provide context to agent
-context = "\n\n".join([r["description"] for r in results])
-agent_prompt = f"Context:\n{context}\n\nTask: Add timeout handling to database connection"
-
-# 4. Agent generates code
-# 5. Apply changes and re-index
-```
-
-## Roadmap
-
-- [ ] Accuracy evaluation tests (Precision@k, Recall@k, MRR)
-- [ ] Manual evaluation tool for search results
-- [ ] Git diff watcher for automatic re-indexing
-- [ ] Additional storage strategies (compressed, chunked, hybrid)
-- [ ] Support for more programming languages
-- [ ] Distributed search for large repositories
-
-## License
-
-MIT
+- Python only. tree-sitter has grammars for most languages, so adding one
+  means mapping its node types in the parser.
+- **Hybrid search**: combining vector scores with BM25 would help queries
+  that contain exact identifiers, where keyword matching is strong.
+- **Re-ranking** the top 20 with a cross-encoder usually improves top-1
+  precision.
+- Embedding on CPU is slow: the first full index of Flask (1,577 entities)
+  took ~17 minutes on a 16-core CPU. Re-indexing is incremental, so later
+  runs only pay for changed files. A GPU, a smaller `max_length`, or a
+  smaller model would speed up the first run.

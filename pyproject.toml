@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "repo-store"
+version = "0.2.0"
+description = "Index code repositories and search them by meaning."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "mcp>=2.3,<3",
+    "numpy",
+    "pydantic>=2.7",
+    "torch",
+    "transformers>=4.40,<5",
+    "tree-sitter>=0.23",
+    "tree-sitter-python>=0.23",
+    "uvicorn",
+]
+
+[project.optional-dependencies]
+dev = ["httpx", "pytest"]
+
+[project.scripts]
+repo-store = "repo_store.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["*_test.py"]
+markers = ["model: uses the real embedding model (downloads ~300 MB)"]
